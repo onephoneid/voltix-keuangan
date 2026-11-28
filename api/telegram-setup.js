@@ -19,6 +19,7 @@ module.exports = async (req, res) => {
   const cmds = await api('setMyCommands', {
     commands: [
       { command: 'untung', description: 'Untung bersih semua pesanan (bisa per hari/minggu/bulan)' },
+      { command: 'terlaris', description: 'Produk terlaris 1 bulan penuh + analisis' },
       { command: 'status', description: 'Saldo kas, omzet, laba & stok' },
       { command: 'hariini', description: 'Pesanan hari ini' },
       { command: 'kemarin', description: 'Pesanan kemarin' },

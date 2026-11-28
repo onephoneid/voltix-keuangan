@@ -171,6 +171,100 @@ async function untung(text) {
   ].filter((x) => x !== null).join('\n');
 }
 
+// Analisis produk terlaris. Default: bulan berjalan penuh (1 s/d akhir bulan).
+const HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+function namaProduk(uk, cat) {
+  const c = String(cat || '').toUpperCase();
+  if (uk === 'KARTU') return /UNDANGAN/.test(c) ? 'Kartu Undangan' : /STAND/.test(c) ? 'Kartu NFC + stand' : /NFC/.test(c) ? 'Kartu NFC' : 'Kartu';
+  if (uk === '60x160') return 'Banner wisuda 60x160';
+  if (/^\d+x\d+$/i.test(uk)) return 'Banner ' + uk;
+  return uk || 'Lainnya';
+}
+function jenisDesain(cat) {
+  const c = String(cat || '').toUpperCase();
+  if (/TINGGAL CETAK|PUNYA DESAIN/.test(c)) return 'Desain dari pembeli';
+  if (/TEMA|VOL[\s-]*\d/.test(c)) return 'Pilih tema/template';
+  if (/CUSTOM/.test(c)) return 'Custom (didesain Voltix)';
+  return null;
+}
+
+async function terlaris(text) {
+  const t = text.trim();
+  let p;
+  if (!t || /bulan\s?ini/.test(t)) {
+    const now = todayWib();
+    const akhir = new Date(Date.UTC(now.y, now.m, 0)).getUTCDate();
+    p = { from: isoOf({ y: now.y, m: now.m, d: 1 }), to: isoOf({ y: now.y, m: now.m, d: akhir }), nama: `${BULAN[now.m - 1]} ${now.y}` };
+  } else p = parsePeriode(t);
+
+  const ob = await getCsv('Order Banner');
+  const rows = ob.slice(1)
+    .map((r) => ({ t: iso(r[0]), uk: String(r[3] || '').trim(), harga: num(r[4]), vendor: num(r[6]), lain: num(r[8]), cat: r[13] || '' }))
+    .filter((o) => o.t && o.t >= p.from && o.t <= p.to && (o.harga || o.vendor));
+  if (!rows.length) return `📭 Belum ada pesanan untuk <b>${esc(p.nama)}</b>.`;
+
+  const qtyOf = (o) => { const m = o.cat.match(/\|\s*(\d+)\s*(pcs|lembar)/i); return m ? (/lembar/i.test(m[2]) ? 1 : +m[1]) : 1; };
+  const prod = {}, desain = {}, hari = {}, tgl = {};
+  let totOmzet = 0, totUntung = 0, totQty = 0;
+  for (const o of rows) {
+    const u = o.harga - o.vendor - o.lain, q = qtyOf(o), k = namaProduk(o.uk, o.cat);
+    const g = prod[k] || (prod[k] = { order: 0, qty: 0, omzet: 0, untung: 0 });
+    g.order++; g.qty += q; g.omzet += o.harga; g.untung += u;
+    totOmzet += o.harga; totUntung += u; totQty += q;
+    const j = jenisDesain(o.cat); if (j) desain[j] = (desain[j] || 0) + 1;
+    const [y, m, d] = o.t.split('-').map(Number);
+    const h = HARI[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+    hari[h] = (hari[h] || 0) + 1;
+    tgl[o.t] = (tgl[o.t] || 0) + 1;
+  }
+  const list = Object.entries(prod).sort((a, b) => b[1].qty - a[1].qty || b[1].order - a[1].order);
+  const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0) + '%';
+  const medal = ['🥇', '🥈', '🥉'];
+  const rank = list.slice(0, 10).map(([k, g], i) =>
+    `${medal[i] || `${i + 1}.`} <b>${esc(k)}</b> — ${g.qty} pcs (${g.order} order, ${pct(g.order, rows.length)})\n` +
+    `    Omzet ${rp(g.omzet)} · Untung ${rp(g.untung)} · ${rp(g.untung / g.order)}/order · margin ${pct(g.untung, g.omzet)}`);
+
+  const byUntung = [...list].sort((a, b) => b[1].untung - a[1].untung)[0];
+  const margins = list.filter(([, g]) => g.order >= 3).map(([k, g]) => [k, g.untung / g.omzet, g.untung / g.order]);
+  const best = [...margins].sort((a, b) => b[1] - a[1])[0];
+  const worst = [...margins].sort((a, b) => a[1] - b[1])[0];
+  const hariTop = Object.entries(hari).sort((a, b) => b[1] - a[1]);
+  const tglTop = Object.entries(tgl).sort((a, b) => b[1] - a[1])[0];
+  const nHari = Object.keys(tgl).length;
+  const desainTot = Object.values(desain).reduce((a, b) => a + b, 0);
+  const desainLines = Object.entries(desain).sort((a, b) => b[1] - a[1]).map(([k, n]) => `• ${k}: ${n} order (${pct(n, desainTot)})`);
+
+  // tren: paruh pertama vs paruh kedua periode yang ada datanya
+  const days = Object.keys(tgl).sort();
+  const mid = days[Math.floor(days.length / 2)];
+  const awal = rows.filter((o) => o.t < mid).length, akhir = rows.length - awal;
+  const nAwal = days.filter((d) => d < mid).length || 1, nAkhir = days.length - nAwal || 1;
+  const trenAwal = awal / nAwal, trenAkhir = akhir / nAkhir;
+  const tren = trenAwal ? Math.round(((trenAkhir - trenAwal) / trenAwal) * 100) : 0;
+
+  return [
+    `🏆 <b>Produk Terlaris — ${esc(p.nama)}</b>`,
+    `${rows.length} order · ${totQty} pcs · ${nHari} hari berjualan`,
+    `Omzet ${rp(totOmzet)} · Untung order ${rp(totUntung)} (margin ${pct(totUntung, totOmzet)})`,
+    '',
+    ...rank,
+    '',
+    '📊 <b>Analisis</b>',
+    `• Paling laku: <b>${esc(list[0][0])}</b> (${list[0][1].qty} pcs)`,
+    `• Paling besar untungnya: <b>${esc(byUntung[0])}</b> (${rp(byUntung[1].untung)})`,
+    best ? `• Margin tertinggi: <b>${esc(best[0])}</b> (${Math.round(best[1] * 100)}%, ${rp(best[2])}/order)` : null,
+    worst && worst[0] !== (best && best[0]) ? `• Margin terendah: <b>${esc(worst[0])}</b> (${Math.round(worst[1] * 100)}%, ${rp(worst[2])}/order) — cek harga jualnya` : null,
+    `• Hari paling ramai: <b>${hariTop.slice(0, 2).map(([h, n]) => `${h} (${n})`).join(', ')}</b> · paling sepi: ${hariTop[hariTop.length - 1][0]} (${hariTop[hariTop.length - 1][1]})`,
+    `• Tanggal tersibuk: ${label(tglTop[0])} (${tglTop[1]} order) · rata-rata ${(rows.length / nHari).toFixed(1)} order/hari`,
+    days.length >= 6 ? `• Tren: paruh akhir ${tren >= 0 ? 'naik' : 'turun'} <b>${Math.abs(tren)}%</b> (${trenAwal.toFixed(1)} → ${trenAkhir.toFixed(1)} order/hari)` : null,
+    desainLines.length ? '' : null,
+    desainLines.length ? '🎨 <b>Jenis desain</b>' : null,
+    ...desainLines,
+    '',
+    '<i>Bisa juga: terlaris bulan lalu, terlaris oktober, terlaris minggu ini, terlaris 1-15 november</i>',
+  ].filter((x) => x !== null).join('\n');
+}
+
 // "hitung 200x100 85000", "hitung 60x160 2 150000", "hitung 60x160 x2 150rb"
 function angka(s) {
   return [...s.matchAll(/(\d[\d.,]*)\s*(rb|ribu|k|jt)?/g)].map((x) => {
@@ -228,6 +322,7 @@ const MENU = [
   '👋 <b>Voltix Assistant</b>',
   '',
   'Perintah yang bisa dipakai:',
+  '/terlaris — produk terlaris 1 bulan penuh + analisis (bisa juga: <i>terlaris bulan lalu</i>, <i>terlaris oktober</i>)',
   '/status — saldo kas, omzet, laba & stok',
   '/untung — untung bersih semua data (bisa juga: <i>untung hari ini</i>, <i>untung kemarin</i>, <i>untung minggu ini</i>, <i>untung bulan ini</i>, <i>untung november</i>, <i>untung 1-15 november</i>, <i>untung 7 hari</i>)',
   '/hariini — pesanan hari ini',
@@ -265,6 +360,7 @@ module.exports = async (req, res) => {
       if (/^\/?(start|help|menu|bantuan)\b/.test(t)) out = MENU;
       else if (/^\/?(status|saldo|ringkasan|laporan|kas)\b/.test(t)) out = await status();
       else if (/^\/?(untung|laba|profit|keuntungan)\b/.test(t)) out = await untung(t.replace(/^\/?(untung|laba|profit|keuntungan)\s*(bersih)?/, ''));
+      else if (/^\/?(terlaris|laris|best\s?seller|analisis|analisa|produk)\b/.test(t)) out = await terlaris(t.replace(/^\/?(terlaris|laris|best\s?seller|analisis|analisa|produk)\s*(produk)?/, ''));
       else if (/^\/?(hitung|kalkulator)\b/.test(t)) out = kalkulator(t);
       else if (/^\/?(hari\s?ini|hariini|today)\b/.test(t)) out = await pesanan(isoOf(todayWib()));
       else if (/^\/?kemarin\b/.test(t)) out = await pesanan(parseTanggal('kemarin'));
