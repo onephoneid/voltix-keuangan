@@ -5,7 +5,7 @@
 const crypto = require('crypto');
 const { sendTelegram, esc } = require('./_telegram');
 const { getCsv, num, rp, iso } = require('./_sheet');
-const { hitung } = require('./_vendor');
+const { hitung, bersihShopee } = require('./_vendor');
 
 const BULAN = ['januari', 'februari', 'maret', 'april', 'mei', 'juni', 'juli', 'agustus', 'september', 'oktober', 'november', 'desember'];
 const BLN_SINGKAT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
@@ -81,7 +81,35 @@ async function status() {
 }
 
 // "hitung 200x100 85000", "hitung 60x160 2 150000", "hitung 60x160 x2 150rb"
+function angka(s) {
+  return [...s.matchAll(/(\d[\d.,]*)\s*(rb|ribu|k|jt)?/g)].map((x) => {
+    let n = Number(x[1].replace(/[.,]/g, ''));
+    if (x[2] === 'jt') n *= 1e6; else if (x[2]) n *= 1000;
+    return n;
+  });
+}
+
+// "hitung nfc 45000", "hitung nfc stand 2 45000"
+function kalkulatorNfc(t) {
+  const stand = /stand/.test(t);
+  const nums = angka(t.replace(/.*?nfc/, ''));
+  let qty = 1, harga = 0;
+  if (nums.length >= 2) { qty = nums[0] || 1; harga = nums[nums.length - 1]; } else if (nums.length === 1) harga = nums[0];
+  const kartu = 5000 * qty, st = stand ? 5000 * qty : 0, lain = stand ? 0 : 2000;
+  const bersih = harga ? bersihShopee(harga) : 0;
+  const untung = bersih - kartu - st - lain;
+  return [
+    `🧮 <b>Kartu NFC${stand ? ' + stand' : ''}${qty > 1 ? ` × ${qty}` : ''}</b>`,
+    harga ? `Harga di Shopee: ${rp(harga)}` : '',
+    harga ? `Diterima setelah potongan Shopee (±21,5% − 1.250): <b>${rp(bersih)}</b>` : '',
+    `Modal kartu NFC (Rp5.000/pcs): <b>−${rp(kartu)}</b>`,
+    stand ? `Stand kartu NFC (Rp5.000/pcs): <b>−${rp(st)}</b>` : `Biaya lain: <b>−${rp(lain)}</b>`,
+    harga ? `✅ <b>Untung: ${untung < 0 ? '🔻' : ''}${rp(untung)}</b>` : 'Tambahkan harga Shopee, contoh: hitung nfc stand 2 45000',
+  ].filter(Boolean).join('\n');
+}
+
 function kalkulator(t) {
+  if (/nfc/.test(t)) return kalkulatorNfc(t);
   const m = t.match(/(\d{2,3})\s*x\s*(\d{2,3})/);
   if (!m) return 'Format: <i>hitung 200x100 85000</i>\nAtau dengan jumlah: <i>hitung 60x160 2 150000</i>\n(harga = harga jual di Shopee, total untuk semua pcs)';
   const p = +m[1], l = +m[2];
@@ -114,6 +142,7 @@ const MENU = [
   '/kemarin — pesanan kemarin',
   '<i>pesanan 28 november</i> — pesanan tanggal tertentu + untung per order',
   '<i>hitung 200x100 85000</i> — hitung untung: harga Shopee − potongan − vendor − biaya lain',
+  '<i>hitung nfc stand 2 45000</i> — hitung untung kartu NFC (kartu Rp5.000 + stand Rp5.000 per pcs)',
   '',
   'Pesanan Shopee baru juga otomatis dikirim ke sini.',
 ].join('\n');
