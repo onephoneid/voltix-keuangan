@@ -5,6 +5,7 @@
 const crypto = require('crypto');
 const { sendTelegram, esc } = require('./_telegram');
 const { getCsv, num, rp, iso } = require('./_sheet');
+const { hitung } = require('./_vendor');
 
 const BULAN = ['januari', 'februari', 'maret', 'april', 'mei', 'juni', 'juli', 'agustus', 'september', 'oktober', 'november', 'desember'];
 const BLN_SINGKAT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
@@ -43,19 +44,28 @@ function parseTanggal(text) {
 async function pesanan(tanggal) {
   const ob = await getCsv('Order Banner');
   const rows = ob.slice(1)
-    .map((r) => ({ t: iso(r[0]), no: r[1], sn: r[2], uk: r[3], harga: num(r[4]), laba: num(r[10]), cat: r[13] || '' }))
+    .map((r) => ({ t: iso(r[0]), no: r[1], sn: r[2], uk: r[3], harga: num(r[4]), vendor: num(r[6]), lain: num(r[8]), laba: num(r[10]), cat: r[13] || '' }))
     .filter((o) => o.t === tanggal && (o.harga || o.sn));
   if (!rows.length) return `📭 Belum ada pesanan tercatat untuk <b>${label(tanggal)}</b>.\n\nCatatan: pesanan masuk ke sheet setiap malam ±20.42 WIB setelah file export diunggah.`;
-  const omzet = rows.reduce((a, o) => a + o.harga, 0);
-  const laba = rows.reduce((a, o) => a + o.laba, 0);
-  const list = rows.slice(0, 40).map((o, i) => `${i + 1}. ${esc(o.uk || '-')} · ${rp(o.harga)}${o.sn ? ` · <code>${esc(o.sn)}</code>` : ''}`);
+  const sum = (f) => rows.reduce((a, o) => a + f(o), 0);
+  const omzet = sum((o) => o.harga), vendor = sum((o) => o.vendor), lain = sum((o) => o.lain);
+  const untung = omzet - vendor - lain;
+  const list = rows.slice(0, 30).map((o, i) => {
+    const u = o.harga - o.vendor - o.lain;
+    return `${i + 1}. <b>${esc(o.uk || '-')}</b>${o.sn ? ` · <code>${esc(o.sn)}</code>` : ''}\n` +
+      `    ${rp(o.harga)} − vendor ${rp(o.vendor)}${o.lain ? ` − lain ${rp(o.lain)}` : ''} = <b>${u < 0 ? '🔻' : ''}${rp(u)}</b>`;
+  });
   return [
-    `🧾 <b>Pesanan ${label(tanggal)}</b>`,
-    `Jumlah: <b>${rows.length}</b> · Omzet: <b>${rp(omzet)}</b> · Laba: <b>${rp(laba)}</b>`,
+    `🧾 <b>Pesanan ${label(tanggal)}</b> — ${rows.length} order`,
     '',
     ...list,
-    rows.length > 40 ? `… dan ${rows.length - 40} lainnya` : '',
-  ].filter((x) => x !== '').join('\n');
+    rows.length > 30 ? `… dan ${rows.length - 30} lainnya` : null,
+    '',
+    `💰 Dari Shopee (setelah potongan): <b>${rp(omzet)}</b>`,
+    `🏭 Vendor (Rp15.315/m² + PPN 11%): <b>−${rp(vendor)}</b>`,
+    `📦 Biaya lain/stand: <b>−${rp(lain)}</b>`,
+    `✅ <b>Untung: ${rp(untung)}</b>`,
+  ].filter((x) => x !== null).join('\n');
 }
 
 async function status() {
@@ -70,6 +80,31 @@ async function status() {
     '', '🔗 https://voltix-keuangan.vercel.app/'].join('\n');
 }
 
+// "hitung 200x100 85000", "hitung 60x160 2 150000", "hitung 60x160 x2 150rb"
+function kalkulator(t) {
+  const m = t.match(/(\d{2,3})\s*x\s*(\d{2,3})/);
+  if (!m) return 'Format: <i>hitung 200x100 85000</i>\nAtau dengan jumlah: <i>hitung 60x160 2 150000</i>\n(harga = harga jual di Shopee, total untuk semua pcs)';
+  const p = +m[1], l = +m[2];
+  const rest = t.slice(m.index + m[0].length);
+  const nums = [...rest.matchAll(/(\d[\d.,]*)\s*(rb|ribu|k|jt)?/g)].map((x) => {
+    let n = Number(x[1].replace(/[.,]/g, ''));
+    if (x[2] === 'jt') n *= 1e6; else if (x[2]) n *= 1000;
+    return n;
+  });
+  let qty = 1, harga = 0;
+  if (nums.length >= 2) { qty = nums[0] || 1; harga = nums[nums.length - 1]; } else if (nums.length === 1) harga = nums[0];
+  const v = hitung(p, l, qty, harga);
+  const tagih = p === 50 && l === 50 ? ' (ditagih 100x100)' : '';
+  return [
+    `🧮 <b>${p}x${l}${qty > 1 ? ` × ${qty}` : ''}</b>${tagih}`,
+    harga ? `Harga di Shopee: ${rp(harga)}` : '',
+    harga ? `Diterima setelah potongan Shopee (±21,5% − 1.250): <b>${rp(v.bersih)}</b>` : '',
+    `Modal vendor (Rp15.315/m² + PPN 11%): <b>−${rp(v.vendor)}</b>`,
+    `Biaya lain${p === 60 && l === 160 ? ' (stand)' : ''}: <b>−${rp(v.lain)}</b>`,
+    harga ? `✅ <b>Untung: ${v.untung < 0 ? '🔻' : ''}${rp(v.untung)}</b>` : 'Tambahkan harga Shopee untuk melihat untungnya, contoh: hitung 200x100 85000',
+  ].filter(Boolean).join('\n');
+}
+
 const MENU = [
   '👋 <b>Voltix Assistant</b>',
   '',
@@ -77,7 +112,8 @@ const MENU = [
   '/status — saldo kas, omzet, laba & stok',
   '/hariini — pesanan hari ini',
   '/kemarin — pesanan kemarin',
-  '<i>pesanan 28 november</i> — pesanan tanggal tertentu (bisa juga <i>pesanan 28</i> atau <i>pesanan 28/11</i>)',
+  '<i>pesanan 28 november</i> — pesanan tanggal tertentu + untung per order',
+  '<i>hitung 200x100 85000</i> — hitung untung: harga Shopee − potongan − vendor − biaya lain',
   '',
   'Pesanan Shopee baru juga otomatis dikirim ke sini.',
 ].join('\n');
@@ -107,6 +143,7 @@ module.exports = async (req, res) => {
       let out;
       if (/^\/?(start|help|menu|bantuan)\b/.test(t)) out = MENU;
       else if (/^\/?(status|saldo|ringkasan|laporan|kas)\b/.test(t)) out = await status();
+      else if (/^\/?(hitung|untung|kalkulator)\b/.test(t)) out = kalkulator(t);
       else if (/^\/?(hari\s?ini|hariini|today)\b/.test(t)) out = await pesanan(isoOf(todayWib()));
       else if (/^\/?kemarin\b/.test(t)) out = await pesanan(parseTanggal('kemarin'));
       else if (/(pesanan|order|orderan)/.test(t)) out = await pesanan(parseTanggal(t.replace(/.*?(pesanan|orderan|order)/, '')));
