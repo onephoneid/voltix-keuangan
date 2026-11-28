@@ -80,6 +80,97 @@ async function status() {
     '', '🔗 https://voltix-keuangan.vercel.app/'].join('\n');
 }
 
+// Periode untuk /untung: semua, hari ini, kemarin, minggu ini, 7 hari, bulan ini,
+// bulan lalu, "november", "28 november", "1-15 november"
+function parsePeriode(text) {
+  const t = text.toLowerCase().trim();
+  const now = todayWib();
+  const day = (y, m, d) => { const x = new Date(Date.UTC(y, m - 1, d)); return isoOf({ y: x.getUTCFullYear(), m: x.getUTCMonth() + 1, d: x.getUTCDate() }); };
+  const today = isoOf(now);
+  const akhirBulan = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+  if (!t || /semua|total|all|seluruh/.test(t)) return { from: '0000-01-01', to: '9999-12-31', nama: 'Semua data' };
+  if (/hari\s?ini|today/.test(t)) return { from: today, to: today, nama: 'Hari ini (' + label(today) + ')' };
+  if (/kemarin/.test(t)) { const k = day(now.y, now.m, now.d - 1); return { from: k, to: k, nama: 'Kemarin (' + label(k) + ')' }; }
+  if (/minggu\s?ini|pekan\s?ini/.test(t)) {
+    const dow = (new Date(Date.UTC(now.y, now.m - 1, now.d)).getUTCDay() + 6) % 7; // Senin = 0
+    const f = day(now.y, now.m, now.d - dow);
+    return { from: f, to: today, nama: `Minggu ini (${label(f)} – ${label(today)})` };
+  }
+  let m = t.match(/(\d+)\s*hari/);
+  if (m) { const f = day(now.y, now.m, now.d - (+m[1] - 1)); return { from: f, to: today, nama: `${m[1]} hari terakhir` }; }
+  if (/bulan\s?lalu/.test(t)) {
+    const y = now.m === 1 ? now.y - 1 : now.y, mo = now.m === 1 ? 12 : now.m - 1;
+    return { from: isoOf({ y, m: mo, d: 1 }), to: isoOf({ y, m: mo, d: akhirBulan(y, mo) }), nama: `${BULAN[mo - 1]} ${y}` };
+  }
+  if (/bulan\s?ini/.test(t)) return { from: isoOf({ y: now.y, m: now.m, d: 1 }), to: today, nama: `${BULAN[now.m - 1]} ${now.y}` };
+  // rentang "1-15 november"
+  m = t.match(/(\d{1,2})\s*(?:-|s\/d|sampai)\s*(\d{1,2})\s+([a-z]{3,})(?:\s+(\d{4}))?/);
+  if (m) {
+    const bi = BULAN.findIndex((b) => b.startsWith(m[3].slice(0, 3)));
+    if (bi >= 0) { const y = m[4] ? +m[4] : now.y; return { from: isoOf({ y, m: bi + 1, d: +m[1] }), to: isoOf({ y, m: bi + 1, d: +m[2] }), nama: `${m[1]}–${m[2]} ${BULAN[bi]} ${y}` }; }
+  }
+  // satu tanggal "28 november" / "28/11"
+  if (/\d/.test(t) && (/\d{1,2}\s*[\/\-.]\s*\d{1,2}/.test(t) || /\d{1,2}\s+[a-z]{3,}/.test(t))) {
+    const d = parseTanggal(t); return { from: d, to: d, nama: label(d) };
+  }
+  // nama bulan "november" / "nov 2026"
+  m = t.match(/([a-z]{3,})(?:\s+(\d{4}))?/);
+  if (m) {
+    const bi = BULAN.findIndex((b) => b.startsWith(m[1].slice(0, 3)));
+    if (bi >= 0) { const y = m[2] ? +m[2] : now.y; return { from: isoOf({ y, m: bi + 1, d: 1 }), to: isoOf({ y, m: bi + 1, d: akhirBulan(y, bi + 1) }), nama: `${BULAN[bi]} ${y}` }; }
+  }
+  return { from: '0000-01-01', to: '9999-12-31', nama: 'Semua data' };
+}
+
+async function untung(text) {
+  const p = parsePeriode(text);
+  const [ob, kas] = await Promise.all([getCsv('Order Banner'), getCsv('Kas Lainnya')]);
+  const inP = (d) => d && d >= p.from && d <= p.to;
+  const orders = ob.slice(1)
+    .map((r) => ({ t: iso(r[0]), uk: String(r[3] || '').trim(), harga: num(r[4]), vendor: num(r[6]), lain: num(r[8]) }))
+    .filter((o) => inP(o.t) && (o.harga || o.vendor));
+  const kasRows = kas.slice(1).map((r) => ({ t: iso(r[0]), jenis: String(r[1] || '').trim().toLowerCase(), masuk: num(r[3]), keluar: num(r[4]) }))
+    .filter((k) => inP(k.t));
+  const sum = (a, f) => a.reduce((s, x) => s + f(x), 0);
+  const omzet = sum(orders, (o) => o.harga), vendor = sum(orders, (o) => o.vendor), lain = sum(orders, (o) => o.lain);
+  const labaOrder = omzet - vendor - lain;
+  const iklan = sum(kasRows.filter((k) => /iklan/.test(k.jenis)), (k) => k.keluar - k.masuk);
+  const keluarLain = sum(kasRows.filter((k) => !/iklan/.test(k.jenis)), (k) => k.keluar);
+  const masukLain = sum(kasRows.filter((k) => !/iklan/.test(k.jenis)), (k) => k.masuk);
+  const bersih = labaOrder - iklan - keluarLain + masukLain;
+  if (!orders.length && !kasRows.length) return `📭 Belum ada data untuk <b>${esc(p.nama)}</b>.`;
+
+  // rincian per jenis produk
+  const grup = {};
+  for (const o of orders) {
+    const k = /^\d+x\d+$/i.test(o.uk) ? o.uk : (o.uk || 'Lainnya');
+    const g = grup[k] || (grup[k] = { n: 0, u: 0 });
+    g.n++; g.u += o.harga - o.vendor - o.lain;
+  }
+  const top = Object.entries(grup).sort((a, b) => b[1].u - a[1].u).slice(0, 8)
+    .map(([k, g]) => `• ${esc(k)}: ${g.n} order → ${rp(g.u)}`);
+  const hari = new Set(orders.map((o) => o.t)).size || 1;
+
+  return [
+    `📈 <b>Untung — ${esc(p.nama)}</b>`,
+    `${orders.length} order dalam ${hari} hari`,
+    '',
+    `💰 Diterima dari Shopee: <b>${rp(omzet)}</b>`,
+    `🏭 Modal vendor: −${rp(vendor)}`,
+    `📦 Stand & biaya lain: −${rp(lain)}`,
+    `= Laba order: <b>${rp(labaOrder)}</b>`,
+    '',
+    `📣 Iklan Shopee: −${rp(iklan)}`,
+    keluarLain ? `🧾 Pengeluaran lain: −${rp(keluarLain)}` : null,
+    masukLain ? `➕ Pemasukan lain: +${rp(masukLain)}` : null,
+    `✅ <b>UNTUNG BERSIH: ${bersih < 0 ? '🔻' : ''}${rp(bersih)}</b>`,
+    `Rata-rata: ${rp(bersih / hari)} / hari · ${rp(orders.length ? labaOrder / orders.length : 0)} laba / order`,
+    '',
+    top.length ? '🏆 <b>Untung per ukuran/produk</b>' : null,
+    ...top,
+  ].filter((x) => x !== null).join('\n');
+}
+
 // "hitung 200x100 85000", "hitung 60x160 2 150000", "hitung 60x160 x2 150rb"
 function angka(s) {
   return [...s.matchAll(/(\d[\d.,]*)\s*(rb|ribu|k|jt)?/g)].map((x) => {
@@ -138,6 +229,7 @@ const MENU = [
   '',
   'Perintah yang bisa dipakai:',
   '/status — saldo kas, omzet, laba & stok',
+  '/untung — untung bersih semua data (bisa juga: <i>untung hari ini</i>, <i>untung kemarin</i>, <i>untung minggu ini</i>, <i>untung bulan ini</i>, <i>untung november</i>, <i>untung 1-15 november</i>, <i>untung 7 hari</i>)',
   '/hariini — pesanan hari ini',
   '/kemarin — pesanan kemarin',
   '<i>pesanan 28 november</i> — pesanan tanggal tertentu + untung per order',
@@ -172,7 +264,8 @@ module.exports = async (req, res) => {
       let out;
       if (/^\/?(start|help|menu|bantuan)\b/.test(t)) out = MENU;
       else if (/^\/?(status|saldo|ringkasan|laporan|kas)\b/.test(t)) out = await status();
-      else if (/^\/?(hitung|untung|kalkulator)\b/.test(t)) out = kalkulator(t);
+      else if (/^\/?(untung|laba|profit|keuntungan)\b/.test(t)) out = await untung(t.replace(/^\/?(untung|laba|profit|keuntungan)\s*(bersih)?/, ''));
+      else if (/^\/?(hitung|kalkulator)\b/.test(t)) out = kalkulator(t);
       else if (/^\/?(hari\s?ini|hariini|today)\b/.test(t)) out = await pesanan(isoOf(todayWib()));
       else if (/^\/?kemarin\b/.test(t)) out = await pesanan(parseTanggal('kemarin'));
       else if (/(pesanan|order|orderan)/.test(t)) out = await pesanan(parseTanggal(t.replace(/.*?(pesanan|orderan|order)/, '')));
