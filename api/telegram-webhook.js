@@ -293,7 +293,25 @@ function kalkulatorNfc(t) {
   ].filter(Boolean).join('\n');
 }
 
+// "hitung undangan 35 35000" → 35 lembar kartu 6x9, harga Shopee 35.000
+function kalkulatorUndangan(t) {
+  const nums = angka(t.replace(/.*?undangan/, ''));
+  const lembar = nums[0] || 0, harga = nums.length >= 2 ? nums[nums.length - 1] : 0;
+  if (!lembar) return 'Format: <i>hitung undangan 35 35000</i> (35 lembar, harga Shopee Rp35.000)';
+  const kertas = Math.ceil(lembar / 32), modal = kertas * 5000;
+  const bersih = harga ? Math.round(0.785 * harga) : 0;
+  return [
+    `🧮 <b>Kartu undangan 6x9 cm × ${lembar} lembar</b>`,
+    `Butuh ${kertas} kertas (1 kertas = 32 kartu)`,
+    harga ? `Harga di Shopee: ${rp(harga)}` : '',
+    harga ? `Diterima setelah potongan Shopee (±21,5%): <b>${rp(bersih)}</b>` : '',
+    `Modal kertas (Rp5.000/kertas): <b>−${rp(modal)}</b>`,
+    harga ? `✅ <b>Untung: ${bersih - modal < 0 ? '🔻' : ''}${rp(bersih - modal)}</b>` : 'Tambahkan harga Shopee, contoh: hitung undangan 35 35000',
+  ].filter(Boolean).join('\n');
+}
+
 function kalkulator(t) {
+  if (/undangan/.test(t)) return kalkulatorUndangan(t);
   if (/nfc/.test(t)) return kalkulatorNfc(t);
   const m = t.match(/(\d{2,3})\s*x\s*(\d{2,3})/);
   if (!m) return 'Format: <i>hitung 200x100 85000</i>\nAtau dengan jumlah: <i>hitung 60x160 2 150000</i>\n(harga = harga jual di Shopee, total untuk semua pcs)';
@@ -330,6 +348,7 @@ const MENU = [
   '<i>pesanan 28 november</i> — pesanan tanggal tertentu + untung per order',
   '<i>hitung 200x100 85000</i> — hitung untung: harga Shopee − potongan − vendor − biaya lain',
   '<i>hitung nfc stand 2 45000</i> — hitung untung kartu NFC (kartu Rp5.000 + stand Rp5.000 per pcs)',
+  '<i>hitung undangan 35 35000</i> — hitung untung kartu undangan (1 kertas Rp5.000 = 32 kartu)',
   '',
   'Pesanan Shopee baru juga otomatis dikirim ke sini.',
 ].join('\n');
